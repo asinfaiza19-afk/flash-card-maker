@@ -1,0 +1,276 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Flashcard Maker</title>
+<meta name="claude:search" content="A flashcard maker for studying. Paste notes, turn them into question and answer cards, flip them, shuffle, and mark the ones you know. Styled like paper index cards.">
+<link href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:wght@400;700&display=swap" rel="stylesheet">
+<style>
+:root{--desk:#e6edf3;--card:#fff;--ink:#17233b;--soft:#56657f;--rule:#cfe0f3;--margin:#e4606d;--go:#1f6f5c;--on:#fff;color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--desk:#101826;--card:#1c273a;--ink:#eaf0fa;--soft:#a3b1c9;--rule:#2c3d5a;--margin:#f07a85;--go:#6fcfb2;--on:#0d1a17;color-scheme:dark}}
+:root[data-theme="dark"]{--desk:#101826;--card:#1c273a;--ink:#eaf0fa;--soft:#a3b1c9;--rule:#2c3d5a;--margin:#f07a85;--go:#6fcfb2;--on:#0d1a17;color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;background:var(--desk);color:var(--ink);font:1rem/1.5 "Atkinson Hyperlegible",system-ui,sans-serif}
+main{max-width:36rem;margin:auto;padding:1.5rem 1rem 3rem}
+h1{margin:0 0 1rem;font-size:1.6rem}
+textarea{width:100%;min-height:14rem;padding:1rem;border:1px solid var(--rule);border-radius:8px;background:var(--card);color:var(--ink);font:inherit}
+button{font:inherit;font-weight:700;min-height:2.9rem;padding:.5rem 1rem;border-radius:8px;border:2px solid var(--ink);background:none;color:var(--ink);cursor:pointer}
+button.primary{background:var(--ink);color:var(--desk)}
+button.good{background:var(--go);border-color:var(--go);color:var(--on)}
+button:disabled{opacity:.4;cursor:default}
+button{transition:transform .12s,background-color .2s}
+button:active:not(:disabled){transform:scale(.96)}
+@keyframes enter{from{opacity:0;transform:translateY(14px)}to{opacity:1;transform:none}}
+.enter{animation:enter .35s cubic-bezier(.2,.7,.2,1)}
+@keyframes pop{50%{transform:scale(1.06)}}
+.pop{animation:pop .3s ease-out}
+@keyframes rise{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+.rise{animation:rise .3s both}
+button:focus-visible,textarea:focus-visible{outline:3px solid var(--margin);outline-offset:2px}
+.row{display:flex;gap:.5rem;flex-wrap:wrap;margin-top:.75rem}
+.row button{flex:1}
+p{color:var(--soft)}
+progress{width:100%;height:.5rem;accent-color:var(--go)}
+.scene{perspective:1200px;margin-top:.75rem}
+#card{display:grid;width:100%;padding:0;border:0;min-height:18rem;transform-style:preserve-3d;transition:transform .5s;text-align:left;font-weight:400}
+#card.flipped{transform:rotateY(180deg)}
+.face{grid-area:1/1;backface-visibility:hidden;-webkit-backface-visibility:hidden;border-radius:6px;padding:2rem 1.25rem 2rem 3.5rem;box-shadow:0 10px 24px #0b183026;color:var(--ink);font-size:1.25rem;line-height:2rem;white-space:pre-wrap;overflow-wrap:anywhere;background:linear-gradient(90deg,transparent 2.5rem,var(--margin) 2.5rem calc(2.5rem + 2px),transparent 0),repeating-linear-gradient(transparent 0 calc(2rem - 1px),var(--rule) 0 2rem),var(--card)}
+.back{transform:rotateY(180deg)}
+[hidden]{display:none!important}
+@media (prefers-reduced-motion:reduce){#card,.enter,.rise,.pop,button{transition:none!important;animation:none!important}}
+</style>
+</head>
+<body>
+<main>
+<h1>Flashcard Maker</h1>
+<nav class="row" style="margin:0 0 1rem"><button id="newbtn" class="primary">New cards</button><button id="histbtn">History</button></nav>
+
+<section id="make">
+<p><label for="files"><b>Upload PDF, Word (.docx) or text files</b> (you can pick several)</label><br><input type="file" id="files" multiple accept=".pdf,.docx,.txt,.md" style="max-width:100%;margin-top:.5rem"></p>
+<textarea id="notes" aria-label="Your notes" placeholder="Paste your notes here"></textarea>
+<div class="row"><button class="primary" id="gen">Make cards</button></div>
+<p id="status" role="status"></p>
+</section>
+
+<section id="hist" hidden><div id="history"></div><div id="viewer"></div></section>
+
+<section id="study" hidden>
+<progress id="bar" aria-label="Cards known"></progress>
+<p id="count" aria-live="polite"></p>
+<div class="scene"><button id="card"><span class="face front" id="q"></span><span class="face back" id="a"></span></button></div>
+<div class="row"><button id="prev">Previous</button><button id="next">Next</button></div>
+<div class="row"><button id="again">Still learning</button><button class="good" id="know">I know this</button></div>
+<div class="row"><button id="shuffle">Shuffle</button><button id="reset">Reset progress</button></div>
+</section>
+</main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/mammoth/1.8.0/mammoth.browser.min.js"></script>
+<script>
+const $=id=>document.getElementById(id), KEY='flashcards-v1';
+let cards=[], i=0;
+const HIST='flashcards-history';
+let decks=[], deckId=null, deckName='', pending=[];
+function idb(mode,fn){
+  return new Promise((ok,no)=>{
+    const r=indexedDB.open('flashcards-files',1);
+    r.onupgradeneeded=()=>r.result.createObjectStore('files');
+    r.onerror=()=>no(r.error);
+    r.onsuccess=()=>{const t=r.result.transaction('files',mode),q=fn(t.objectStore('files'));t.oncomplete=()=>{r.result.close();ok(q.result)};t.onerror=t.onabort=()=>{r.result.close();no(t.error)}};
+  });
+}
+function view(name){
+  for(const s of ['make','hist','study'])$(s).hidden=s!==name;
+  $('viewer').replaceChildren();
+}
+async function openFile(f){
+  const box=$('viewer'),h=document.createElement('h2');h.textContent=f.name;h.style.cssText='font-size:1.1rem;overflow-wrap:anywhere';
+  box.replaceChildren(h);h.scrollIntoView();
+  try{
+    if(f.name.toLowerCase().endsWith('.pdf')){
+      const doc=await pdfjsLib.getDocument({data:await f.arrayBuffer(),isEvalSupported:false}).promise;
+      for(let p=1;p<=Math.min(doc.numPages,30)&&h.isConnected;p++){
+        const page=await doc.getPage(p),vp=page.getViewport({scale:1.5}),c=document.createElement('canvas');
+        c.width=vp.width;c.height=vp.height;c.style.cssText='width:100%;margin-bottom:.5rem;background:#fff';box.append(c);
+        await page.render({canvasContext:c.getContext('2d'),viewport:vp}).promise;
+      }
+      if(doc.numPages>30)box.append('Showing the first 30 pages.');
+    }else{
+      const pre=document.createElement('div');pre.style.cssText='white-space:pre-wrap;overflow-wrap:anywhere';
+      pre.textContent=await readFile(f);box.append(pre);
+    }
+  }catch(e){box.append('This file couldn’t be opened.')}
+}
+let col=null, chain=Promise.resolve();
+const store=()=>{
+  try{localStorage.setItem(KEY,JSON.stringify({cards,notes:$('notes').value,deckId}));localStorage.setItem(HIST,JSON.stringify(decks))}
+  catch(e){$('status').textContent='This browser couldn’t save your decks. Its storage may be full or blocked.'}
+};
+// One write at a time to the account database
+const cloud=fn=>{if(col)chain=chain.then(()=>fn(col)).catch(()=>{$('status').textContent='Couldn’t sync with your account. Changes are on this device.'})};
+const push=d=>cloud(c=>c.doc(String(d.id)).set({name:d.name,cards:d.cards}).then(()=>{d.synced=true;store()}));
+const save=()=>{
+  const d=decks.find(x=>x.id===deckId);if(d)d.cards=cards;
+  store();if(d)push(d);
+};
+async function sync(){
+  if(!(window.claude&&window.claude.use))return;
+  const [db,user]=await Promise.all([window.claude.use('db'),window.claude.use('user')]);
+  if(!db||!user)return;
+  const c=db.collection('data/users/'+await user.id()), snap=await c.get();
+  col=c;
+  const remote=snap.docs.map(x=>({...JSON.parse(JSON.stringify(x.data())),id:Number(x.id),synced:true}));
+  const local=decks.filter(d=>!remote.some(r=>r.id===d.id)&&(!d.synced||snap.metadata.fromCache));
+  decks=[...remote,...local].sort((a,b)=>b.id-a.id);
+  const cur=remote.find(r=>r.id===deckId);
+  if(cur){cards=cur.cards;i=Math.min(i,cards.length-1);if(!$('study').hidden)render()}
+  store();local.filter(d=>!d.synced).forEach(push);
+  if(!$('hist').hidden)drawHistory();
+}
+function drawHistory(){
+  const box=$('history');box.replaceChildren();
+  if(!decks.length){box.textContent='No saved decks yet. Select “New cards” to make one.';return}
+  const h=document.createElement('h2');h.textContent='History';h.style.fontSize='1.2rem';box.append(h);
+  for(const d of decks){
+    const row=document.createElement('div'),open=document.createElement('button'),del=document.createElement('button');
+    row.className='row';
+    open.textContent=`${d.name} (${d.cards.length} cards, ${new Date(d.id).toLocaleDateString()})`;
+    open.style.cssText='text-align:left;min-width:0;overflow-wrap:anywhere';
+    open.onclick=()=>{deckId=d.id;cards=d.cards;i=0;save();show()};
+    del.textContent='Delete';del.style.flex='0';
+    del.onclick=()=>{
+      if(del.textContent==='Delete'){del.textContent='Confirm';return}
+      decks=decks.filter(x=>x!==d);
+      cloud(c=>c.doc(String(d.id)).delete());
+      idb('readwrite',s=>s.delete(d.id)).catch(()=>{});
+      $('viewer').replaceChildren();
+      if(deckId===d.id){deckId=null;cards=[]}
+      save();drawHistory();
+    };
+    row.append(open,del);box.append(row);
+    const fr=document.createElement('div');fr.className='row';box.append(fr);
+    idb('readonly',s=>s.get(d.id)).then(files=>{for(const f of files||[]){const b=document.createElement('button');b.textContent='View '+f.name;b.style.cssText='min-width:0;overflow-wrap:anywhere;font-weight:400';b.onclick=()=>openFile(f);fr.append(b)}}).catch(()=>{});
+  }
+}
+try{const s=JSON.parse(localStorage.getItem(KEY));if(s){cards=s.cards||[];$('notes').value=s.notes||'';deckId=s.deckId||null}}catch(e){}
+try{decks=JSON.parse(localStorage.getItem(HIST))||[]}catch(e){}
+if(cards.length&&!deckId&&!decks.length){deckId=Date.now();decks=[{id:deckId,name:'Earlier deck',cards}];save()}
+drawHistory();
+$('notes').oninput=()=>{deckName='';pending=[]};
+
+const ai=window.claude&&window.claude.use?window.claude.use('sample'):Promise.resolve(null);
+
+// Fallback: "Q:/A:" pairs, "term: meaning" or "term - meaning" lines
+function basicSplit(text){
+  const out=[];let q=null;
+  for(const raw of text.split('\n')){
+    const line=raw.trim().replace(/^[-*•]\s+/,'');let m;
+    if(m=line.match(/^Q[:.]\s*(.+)/i))q=m[1];
+    else if((m=line.match(/^A[:.]\s*(.+)/i))&&q){out.push({q,a:m[1]});q=null}
+    else if(m=line.match(/^(.+?)(?::\s+|\s+[-–—=]\s+)(.+)$/))out.push({q:m[1],a:m[2]});
+  }
+  return out;
+}
+
+async function readFile(f){
+  const name=f.name.toLowerCase();
+  if(name.endsWith('.pdf')){
+    const doc=await pdfjsLib.getDocument({data:await f.arrayBuffer(),isEvalSupported:false}).promise;
+    let text='';
+    for(let p=1;p<=doc.numPages;p++){
+      const c=await (await doc.getPage(p)).getTextContent();
+      text+=c.items.map(t=>t.str+(t.hasEOL?'\n':' ')).join('')+'\n';
+    }
+    return text;
+  }
+  if(name.endsWith('.docx'))return (await mammoth.extractRawText({arrayBuffer:await f.arrayBuffer()})).value;
+  return f.text();
+}
+$('files').onchange=async e=>{
+  const texts=[], failed=[], names=[], kept=[];
+  $('gen').disabled=true;
+  for(const f of e.target.files){
+    $('status').textContent='Reading '+f.name+'…';
+    try{const t=(await readFile(f)).trim();t?(texts.push(t),names.push(f.name),kept.push(f)):failed.push(f.name)}catch(err){failed.push(f.name)}
+  }
+  e.target.value='';$('gen').disabled=false;
+  const bad=failed.length?'Couldn’t get text from: '+failed.join(', ')+' (scanned pages aren’t supported).':'';
+  if(!texts.length){$('status').textContent=bad;return}
+  $('notes').value=texts.join('\n\n');
+  deckName=names.join(', ');pending=kept;
+  await generate();
+  if(bad){$('status').textContent=bad;if(!$('study').hidden)$('count').textContent+=' '+bad}
+};
+
+async function generate(){
+  const notes=$('notes').value.trim(), st=$('status');
+  if(!notes){st.textContent='Paste some notes first.';return}
+  $('gen').disabled=true;st.textContent='Making your cards…';
+  let found=[], why='';
+  try{
+    const sample=await ai;
+    if(sample){
+      const parts=[];
+      for(let k=0;k<notes.length;k+=12000)parts.push(notes.slice(k,k+12000));
+      if(parts.length>8)why='These files are long, so only the first part (about 96,000 characters) was used. ';
+      for(const [n,part] of parts.slice(0,8).entries()){
+      st.textContent=`Making your cards… part ${n+1} of ${Math.min(parts.length,8)}`;
+      const res=await sample.json('Turn these study notes into flashcards. One fact per card, a clear question and a short answer, covering all key points, using only the notes and their language. Reply with only JSON: [{"q":"...","a":"..."}]\n\nNotes:\n'+part);
+      found.push(...(Array.isArray(res)?res:[]).filter(c=>c&&c.q&&c.a).map(c=>({q:String(c.q),a:String(c.a)})));
+      }
+    }
+  }catch(e){why=found.length?'Claude stopped partway, so some material is missing. ':'Claude couldn’t make cards just now. '}
+  if(!found.length){
+    found=basicSplit(notes);
+    if(found.length)why+='Used the simple splitter.';
+  }
+  $('gen').disabled=false;
+  if(!found.length){st.textContent=why+'No cards found. Write one per line, like “Osmosis: movement of water across a membrane”, then try again.';return}
+  cards=found;i=0;st.textContent='';
+  deckId=Date.now();decks.unshift({id:deckId,name:deckName||notes.split('\n')[0].slice(0,40),cards});deckName='';
+  if(pending.length){const id=deckId,files=pending;pending=[];idb('readwrite',s=>s.put(files,id)).catch(()=>{why+='Your cards are saved, but the files couldn’t be. ';$('count').textContent+='. '+why})}
+  save();show();
+  if(why)$('count').textContent+='. '+why;
+}
+
+function show(){
+  view('study');render();
+}
+function render(){
+  const c=cards[i], card=$('card');
+  card.style.transition='none';card.classList.remove('flipped');void card.offsetWidth;card.style.transition='';
+  $('q').textContent=c.q;$('a').textContent=c.a;side();
+  const n=cards.filter(x=>x.known).length;
+  $('bar').max=cards.length;$('bar').value=n;
+  $('count').textContent=`Card ${i+1} of ${cards.length}, ${n} known${c.known?' (including this one)':''}${n===cards.length?'. You know the whole deck!':''}`;
+}
+function side(){
+  const f=$('card').classList.contains('flipped');
+  $('q').setAttribute('aria-hidden',f);$('a').setAttribute('aria-hidden',!f);
+}
+const step=d=>{i=(i+d+cards.length)%cards.length;render()};
+function mark(known){
+  cards[i].known=known;save();
+  // jump to the next card not yet known
+  for(let k=1;k<=cards.length;k++){const j=(i+k)%cards.length;if(!cards[j].known){i=j;break}}
+  render();
+}
+$('gen').onclick=generate;
+$('card').onclick=()=>{$('card').classList.toggle('flipped');side()};
+$('prev').onclick=()=>step(-1);
+$('next').onclick=()=>step(1);
+$('know').onclick=()=>mark(true);
+$('again').onclick=()=>mark(false);
+$('shuffle').onclick=()=>{for(let k=cards.length-1;k>0;k--){const j=Math.floor(Math.random()*(k+1));[cards[k],cards[j]]=[cards[j],cards[k]]}i=0;save();render()};
+$('reset').onclick=()=>{cards.forEach(c=>c.known=false);i=0;save();render()};
+sync().catch(()=>{$('status').textContent='Couldn’t load your account history. Showing this device’s decks.'});
+$('newbtn').onclick=()=>{$('notes').value='';$('status').textContent='';deckName='';pending=[];view('make')};
+$('histbtn').onclick=()=>{view('hist');drawHistory()};
+const _r=render;render=function(){_r();const s=document.querySelector('.scene');s.classList.remove('enter');void s.offsetWidth;s.classList.add('enter')};
+const _m=mark;mark=function(k){const b=$(k?'know':'again');b.classList.remove('pop');void b.offsetWidth;b.classList.add('pop');_m(k)};
+const _d=drawHistory;drawHistory=function(){_d();document.querySelectorAll('#history .row').forEach((r,n)=>{r.classList.add('rise');r.style.animationDelay=n*40+'ms'})};
+document.addEventListener('keydown',e=>{if($('study').hidden)return;if(e.key==='ArrowRight')step(1);if(e.key==='ArrowLeft')step(-1)});
+</script>
+</body>
+</html>
